@@ -1,0 +1,621 @@
+%Version 3.1 December 2024
+% Formatted for Quantum Information Processing (Springer Nature, Journal 11128)
+\documentclass[pdflatex,sn-vancouver-num]{sn-jnl}% Sequential Numbered Reference Style
+
+%%%% Standard Packages
+\usepackage{graphicx}%
+\usepackage{multirow}%
+\usepackage{amsmath,amssymb,amsfonts}%
+\usepackage{amsthm}%
+\usepackage{mathrsfs}%
+\usepackage[title]{appendix}%
+\usepackage{xcolor}%
+\usepackage{textcomp}%
+\usepackage{manyfoot}%
+\usepackage{booktabs}%
+\usepackage{array}%
+\usepackage{tikz}%
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}%
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}%
+\usepackage{listings}%
+\graphicspath{{figures/}}%
+\emergencystretch 1.5em
+
+\theoremstyle{thmstyleone}%
+\newtheorem{theorem}{Theorem}%
+\newtheorem{proposition}[theorem]{Proposition}%
+
+\theoremstyle{thmstyletwo}%
+\newtheorem{example}{Example}%
+\newtheorem{remark}{Remark}%
+
+\theoremstyle{thmstylethree}%
+\newtheorem{definition}{Definition}%
+
+\raggedbottom
+
+\begin{document}
+
+\title[TR-QN-NOM for Parameterized Quantum Circuit Learning]{Trust-Region Quantum-Newton Nested Optimization for Barren-Plateau-Resilient Parameterized Quantum Circuit Learning}
+
+\author[1]{\fnm{Madhira Venkata Ramesh} \sur{Reddy}}
+
+\author*[2]{\fnm{Misbahul} \sur{Islam}}\email{misbahul.islam@dypiu.ac.in}
+
+\affil[1]{\orgdiv{Department of Computer Science and Engineering}, \orgname{SRM University-AP}, \orgaddress{\state{Andhra Pradesh}, \country{India}}}
+
+\affil*[2]{\orgname{D. Y. Patil International University}, \orgaddress{\city{Pune}, \state{Maharashtra}, \country{India}}}
+
+\abstract{Variational quantum algorithms frequently stall on barren plateaus and unfavorable local stationary points during parameter optimization. Although the nested optimization model mitigates these traps by coupling Hilbert-space quantum gradients with reinforcement learning circuit synthesis, it suffers from linear convergence, episodic policy overhead, circuit depth inflation, and parity stagnation. We propose a trust-region quantum Newton nested optimization framework combining spectral Riemannian Newton updates under a fidelity trust region with quasi-Newton and natural-gradient solvers, depth-aware commutator synthesis, basin hand-off, and saddle probing. Across five benchmarks, it reaches exact global optima with shallower circuits and faster convergence.}
+
+\keywords{Parameterized quantum circuits, Quantum Newton optimization, Barren plateaus, Quantum natural gradient, Circuit synthesis}
+
+\maketitle
+
+% ==============================================================================
+\section{Introduction}\label{sec:intro}
+% ==============================================================================
+Parameterized quantum circuits (PQCs) provide a flexible and hardware-compatible computational scaffold for near-term and fault-tolerant quantum applications, spanning variational quantum eigensolvers (VQEs)~\cite{peruzzo2014variational}, combinatorial optimization via the Quantum Approximate Optimization Algorithm (QAOA)~\cite{farhi2014quantum}, nonlinear polynomial minimization~\cite{gao2021quantum}, and quantum neural networks~\cite{cerezo2021variational}. Central to these protocols is circuit learning: co-designing a discrete gate architecture and optimizing continuous rotation angles so that the prepared state minimizes a target cost function. Standard training routines fix a heuristic ansatz structure upfront and update parameters classically using parameter-shift gradients~\cite{mitarai2018quantum}.
+
+As system size and circuit expressivity grow, classical parameter-space optimization encounters two distinct gradient-vanishing failure modes~\cite{li2026learning}. The first is the emergence of \emph{barren plateaus} (BPs), wherein the variance of cost gradients decays exponentially with qubit count $n$ across random initializations or global observables~\cite{mcclean2018barren,cerezo2021cost,larocca2025barren}. The second is the proliferation of \emph{unfavorable local stationary points} (ULSPs), where the parameter-space gradient vanishes ($\|\nabla_{\boldsymbol{\theta}} f\| \approx 0$) while the Hilbert-space gradient remains strictly nonzero ($\|\nabla_{\mathbf{z}} f\| \neq 0$) due to insufficient ansatz expressivity~\cite{bittel2021training,li2026learning}. Although overparameterization mitigates local traps~\cite{larocca2023theory}, reaching the overparameterized regime often requires parameter counts scaling exponentially with the dynamical Lie algebra dimension. Adaptive strategies such as ADAPT-VQE~\cite{grimsley2019adaptive,grimsley2023adaptive} grow circuits incrementally from operator pools, yet remain vulnerable to pool saturation and symmetry-locked saddle points.
+
+To address ULSPs and BPs within a unified hybrid loop, Li et al.~\cite{li2026learning} introduced the Nested Optimization Model (NOM). NOM alternates between a quantum subroutine $Q$, which executes a first-order steepest-descent step directly in Hilbert space via quantum gradient algorithms~\cite{rebentrost2019quantum,cheng2024polynomial}, and a classical subroutine $C$, which synthesizes a PQC approximation of the updated state using fixed-ansatz optimization and Proximal Policy Optimization (PPO)~\cite{schulman2017proximal} whenever an adaptive fidelity indicator detects an ULSP. Despite its theoretical appeal, baseline NOM exhibits four critical practical limitations:
+\begin{enumerate}
+  \item \emph{Slow Linear Convergence:} First-order Hilbert-space updates struggle on ill-conditioned Hamiltonians and quartic polynomials, requiring tens of outer iterations and careful learning-rate tuning.
+  \item \emph{Heavy RL Synthesis Overhead:} Training a PPO policy across multiple simulated episodes per ULSP detection introduces prohibitive classical and quantum sample cost.
+  \item \emph{Depth Inflation under Large Updates:} Uncapped step magnitudes push target states far from the current ansatz manifold, forcing deep appended blocks $\mathcal{T}(\boldsymbol{\alpha})$ to satisfy the fidelity threshold.
+  \item \emph{Parity-Symmetry Stagnation:} Exact discrete symmetries in spin or chemical Hamiltonians trap both gradient-based growth and ADAPT-VQE inside suboptimal symmetry sectors (e.g., from Hartree--Fock reference states).
+\end{enumerate}
+
+In this paper, we present \textbf{TR-QN-NOM} (\emph{Trust-Region Quantum-Newton Nested Optimization Model}), a second-order, geometry-aware enhancement of the NOM paradigm. Our main contributions are summarized as follows:
+\begin{enumerate}
+  \item \textbf{Trust-Region Riemannian Quantum Newton ($Q$):} We replace first-order Hilbert-space updates with a spectral-filtered Riemannian Hessian step on the unit sphere, bounded by a fidelity trust-region radius $\delta_{\mathrm{TR}}$ and Armijo-style backtracking so each step retains second-order acceleration without causing per-step depth explosion. We formulate this update for both $p=1$ Hamiltonians and $p=2$ quartic polynomial objectives.
+  \item \textbf{Hybrid BFGS--QNG Solver and Odd-$Y$ Commutator Synthesis ($C$):} We replace PPO-based gate search with a single-shot analytical commutator pool covering all nine two-qubit Pauli generators---specifically highlighting why \emph{odd-$Y$} couplings ($X_i Y_j, Y_i X_j, Y_i Z_j, Z_i Y_j$) are mathematically necessary to rotate real-valued states---weighted by marginal circuit depth gain, and paired with fast Broyden--Fletcher--Goldfarb--Shanno (BFGS) optimization and a Fubini--Study Quantum Natural Gradient (QNG) fallback.
+  \item \textbf{Basin Hand-Off and Zero-Depth Saddle Escape:} Following the open recommendation of Li et al.~\cite{li2026learning}, TR-QN-NOM transitions to direct objective-level parameter polishing once consecutive steps remain expressively satisfied, and deploys a cached finite-angle probe plus zero-depth parameter kicks to break symmetry-locked traps under strict depth caps.
+  \item \textbf{Comprehensive Empirical Validation:} Across five benchmark tasks---4-qubit Max-Cut, $p=2$ polynomial optimization, a 4-qubit spin Hamiltonian from Hartree--Fock initialization, and global $Z^{\otimes 4}$ / $Z^{\otimes 6}$ observables under depth cap $D_{\max}=5$---TR-QN-NOM is the only tested method to achieve the exact global optimum on every benchmark, accelerating 4-qubit Hamiltonian convergence by $60.5\times$ ($0.49\,\mathrm{s}$ vs.\ $29.64\,\mathrm{s}$) at $4.4\times$ shallower circuit depth ($10$ vs.\ $44$) relative to baseline NOM.
+\end{enumerate}
+
+% ==============================================================================
+\section{Related Work}\label{sec:related}
+% ==============================================================================
+Mitigating gradient vanishing in variational quantum learning has been pursued along three main axes: initialization and architectural design, adaptive ansatz construction, and quantum-assisted optimization.
+
+\subsection{Barren Plateaus and Natural Gradient Methods}\label{subsec:bp_qng}
+The exponential decay of gradient variance in deep random PQCs was established in foundational landscape studies~\cite{mcclean2018barren} and subsequently shown to extend to shallow circuits employing global observables~\cite{cerezo2021cost}. Structured initializations close to the identity~\cite{grant2019initialization} and problem-aware hardware architectures~\cite{larocca2025barren} alleviate initialization-induced BPs. Complementary geometric approaches such as QNG precondition Euclidean parameter gradients with the Fubini--Study metric tensor~\cite{wierichs2020avoiding}, accounting for state-space curvature. However, parameter-space natural gradients remain confined to the expressivity manifold of a fixed circuit and still stagnate at ULSPs whenever the ansatz lacks sufficient capacity~\cite{mastropietro2026parallel}.
+
+\subsection{Adaptive Circuit Synthesis}\label{subsec:adaptive}
+Dynamic ansatz methods iteratively append gates based on local gradient criteria rather than fixing depth upfront. ADAPT-VQE~\cite{grimsley2019adaptive} selects operators from a predefined fermionic or Pauli pool maximizing the energy commutator $|\langle\psi|[H, A_k]|\psi\rangle|$ and exhibits improved robustness against rough parameter landscapes~\cite{grimsley2023adaptive}. Pruning-based variants~\cite{sim2021adaptive} further compress redundant rotations to minimize two-qubit gate errors. Nevertheless, ADAPT-VQE lacks an explicit Hilbert-space optimality certificate and can stagnate when initialized on symmetry-constrained reference states (such as Hartree--Fock product states) where all pool commutators vanish or remain trapped within a fixed parity sector~\cite{li2026learning}.
+
+\subsection{Quantum Gradient and Second-Order Algorithms}\label{subsec:qgrad}
+Quantum gradient algorithms compute steepest-descent states directly in the $d$-dimensional Hilbert space in $\mathcal{O}(\mathrm{poly}\log d)$ gate complexity using linear combinations of unitaries (LCU) or Hamiltonian simulation~\cite{low2017optimal,gao2021quantum,cheng2024polynomial}, and have been extended to second-order Quantum Newton methods~\cite{rebentrost2019quantum,gao2021second} as well as imaginary-time evolution~\cite{motta2020determining}. Purely quantum cascade circuits, however, suffer from exponential sample growth across uncalibrated iterations~\cite{li2026learning}. Other quantum-assisted trainers quantize parameters into ancillary registers via Grover search~\cite{liao2024quantum} or compute parameter-shift derivatives coherently~\cite{chen2024pure}, incurring substantial qubit overhead or inheriting parameter-space traps. The NOM framework~\cite{li2026learning} bridged these domains by mapping quantum-gradient states back onto compact PQCs, yet utilized only first-order updates and costly PPO synthesis~\cite{schulman2017proximal,raffin2021stable}. TR-QN-NOM unifies second-order Quantum Newton updates with geometry-aware classical synthesis to eliminate these remaining bottlenecks~\cite{yang2026efficient,boabang2026overcoming}.
+
+% ==============================================================================
+\section{Preliminaries and Baseline Formulation}\label{sec:prelim}
+% ==============================================================================
+Following Li et al.~\cite{li2026learning}, consider minimizing an arbitrary real-valued polynomial cost function $f:\mathbb{C}^{d+1} \rightarrow \mathbb{R}$ of degree $2p$ parameterized by a Hermitian matrix $\mathcal{F}$:
+\begin{equation}
+  \min_{\mathbf{z}} f(\mathbf{z}) = \mathbf{z}^{\dagger \otimes p} \mathcal{F} \mathbf{z}^{\otimes p},
+  \label{eq:poly_cost}
+\end{equation}
+where $\mathbf{z}=(1,z_1,\dots,z_d)^T$ is encoded into an $n$-qubit normalized quantum state $|z\rangle = c_0|0\rangle + \sum_{i=1}^d c_i |i\rangle$ generated by a PQC $U(\boldsymbol{\theta})|0\rangle$ with $d+1 = 2^n$, $c_0 = (1+\sum_{i=1}^d |z_i|^2)^{-1/2}$, and $c_i = c_0 z_i$. For $p=1$, \eqref{eq:poly_cost} reduces to ground-state Hamiltonian estimation $f(|z\rangle)=\langle z|\mathcal{F}|z\rangle$, encompassing Max-Cut and spin observables; for $p=2$, it captures quartic polynomial objectives.
+
+\subsection{Hilbert-Space vs.\ Parameter-Space Vanishing Gradients}\label{subsec:hilbert_vs_param}
+In conventional variational quantum algorithms, $|z\rangle$ is approximated by an $m$-parameter ansatz $U(\boldsymbol{\theta})|0\rangle$. By the chain rule,
+\begin{equation}
+  \nabla_{\boldsymbol{\theta}} f = \left(\frac{\partial \mathbf{z}}{\partial \boldsymbol{\theta}}\right) \nabla_{\mathbf{z}} f,
+  \label{eq:chain_rule}
+\end{equation}
+which shows that $\nabla_{\boldsymbol{\theta}} f = 0$ is a necessary but not sufficient condition for $\nabla_{\mathbf{z}} f = 0$. When the parameter count satisfies $m \ll d$ (as required for practical $m=\mathcal{O}(\mathrm{poly}\log d)$ circuits) with bounded Jacobian rows and gradient norms, Li et al.~\cite{li2026learning} prove that
+\begin{equation}
+  \Pr\!\left(\|\nabla_{\boldsymbol{\theta}} f\| \ge \epsilon\right) \le 8m \cdot \exp\!\left(-\frac{d\epsilon^2}{128 C^2 m}\right),
+  \label{eq:bp_bound}
+\end{equation}
+demonstrating that parameter-space gradients decay exponentially with Hilbert-space dimension $d$ and establishing the unified gradient-vanishing regime ($\|\nabla_{\boldsymbol{\theta}} f\| \approx 0$ while $\|\nabla_{\mathbf{z}} f\| \neq 0$) underlying both ULSPs and BPs.
+
+\subsection{Baseline Nested Optimization Model (NOM)}\label{subsec:baseline_nom}
+To escape parameter-space traps, NOM alternates between two subroutines:
+\begin{enumerate}
+  \item \textbf{Quantum Subroutine ($Q$):} Extends the effective gradient operator to the complex domain via
+  \begin{equation}
+    \mathcal{D}(\mathbf{z}) = \mathrm{Tr}_{p-1}\!\left[\left(\mathbb{I} \otimes \rho_{\mathbf{z}}^{\otimes (p-1)}\right)\mathcal{M}_{\mathcal{D}}\right], \quad
+    \mathcal{M}_{\mathcal{D}} = \sum_{k=1}^p \mathcal{P}_k \mathcal{F} \mathcal{P}_k,
+    \label{eq:eff_grad}
+  \end{equation}
+  where $\rho_{\mathbf{z}} = |z\rangle\langle z|$ and $\mathcal{P}_k$ denotes the permutation swapping subsystems $1$ and $k$ in $|z\rangle^{\otimes p}$. Baseline NOM generates a target state via first-order steepest descent:
+  \begin{equation}
+    |z'_t\rangle = \frac{1}{\mathcal{N}}\left(|z_{t-1}\rangle - \xi \mathcal{D}(\mathbf{z}_{t-1})|z_{t-1}\rangle\right),
+    \label{eq:nom_first_order}
+  \end{equation}
+  with learning rate $\xi > 0$ and normalization $\mathcal{N}$.
+
+  \item \textbf{Classical Subroutine ($C$) and ULSP Indicator:} Given $|z'_t\rangle$, NOM minimizes the state infidelity
+  \begin{equation}
+    c_1(\boldsymbol{\theta}_t) = 1 - \left|\langle z'_t | U(\boldsymbol{\theta}_t) | 0 \rangle\right|^2
+    \label{eq:c1_loss}
+  \end{equation}
+  starting from $\boldsymbol{\theta}_{t-1}$. Evaluating $c_1(\boldsymbol{\theta}_{t-1})$ at iteration onset serves as an adaptive indicator: if the optimized $c_1 > \epsilon_0$ (where $1-\epsilon_0 = 0.998$ is the target fidelity), the current ansatz lacks local expressivity (an ULSP), prompting NOM to append a shallow circuit $\mathcal{T}(\boldsymbol{\alpha})$ trained via a PPO reinforcement-learning agent to minimize $c_2(\boldsymbol{\alpha}) = 1 - |\langle z'_t | \mathcal{T}(\boldsymbol{\alpha})U(\boldsymbol{\theta}_t)|0\rangle|^2$.
+\end{enumerate}
+
+Despite avoiding fixed-ansatz stagnation, baseline NOM relies on first-order updates~\eqref{eq:nom_first_order} and episodic PPO training, motivating our second-order trust-region architecture.
+
+% ==============================================================================
+\section{Proposed TR-QN-NOM Methodology}\label{sec:method}
+% ==============================================================================
+To resolve slow linear convergence, PPO overhead, depth inflation, and parity-symmetry trapping simultaneously, we introduce \textbf{TR-QN-NOM}. Figure~\ref{fig:architecture} illustrates the complete alternating $Q \leftrightarrow C$ architecture, and Algorithm~\ref{alg:trqnnom} summarizes the execution loop.
+
+\begin{figure}[t!]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=0.6cm and 0.65cm,
+  >=Stealth,
+  font=\small,
+  qbox/.style={rectangle, rounded corners=4pt, draw=blue!70!black, fill=blue!7, thick, align=center, minimum height=1.15cm, text width=2.85cm},
+  cbox/.style={rectangle, rounded corners=4pt, draw=red!70!black, fill=red!6, thick, align=center, minimum height=1.15cm, text width=2.95cm},
+  dbox/.style={diamond, aspect=2.0, draw=orange!80!black, fill=orange!10, thick, align=center, inner sep=1pt, font=\footnotesize},
+  gbox/.style={rectangle, rounded corners=4pt, draw=green!50!black, fill=green!6, thick, align=center, minimum height=1.15cm, text width=2.95cm},
+  grp/.style={rectangle, rounded corners=6pt, dashed, draw=#1, inner sep=9pt}
+]
+
+% Quantum Part Q
+\node[qbox] (state) {Current PQC State\\$|z_{t-1}\rangle = U(\boldsymbol{\theta}_{t-1})|0\rangle$};
+\node[qbox, right=0.65cm of state] (hess) {Riemannian Tangent\\Gradient $|g_\perp\rangle$ \& $\mathcal{H}_{\mathrm{tan}}$};
+\node[qbox, right=0.65cm of hess] (spec) {Spectral-Filtered Newton\\$|\Delta z\rangle = -\mathcal{H}_{\mathrm{tan}}^{+\mu}|g_\perp\rangle$};
+\node[qbox, right=0.65cm of spec] (tr) {Fidelity Trust Region\\$\|\Delta z_{\mathrm{TR}}\|\le \delta_{\mathrm{TR}}$ + Backtrack\\$\Rightarrow |z'_t\rangle$};
+
+% Classical Part C
+\node[cbox, below=1.65cm of tr] (bfgs) {Hybrid Fixed Solver:\\BFGS $\rightarrow$ Fubini--Study QNG\\Minimize $c_1(\boldsymbol{\theta}_t)$};
+\node[dbox, left=0.70cm of bfgs] (ind) {$c_1 \le \epsilon_0$?};
+\node[cbox, left=0.70cm of ind] (comm) {Depth-Aware Odd-$Y$\\1-Shot Commutator Pool\\Append $\mathcal{T}(\boldsymbol{\alpha})$ ($c_2 \le \epsilon_0$)};
+\node[gbox, left=0.70cm of comm] (handoff) {Basin Hand-Off \&\\Cached Saddle Probe /\\Zero-Depth Kick};
+
+% Arrows
+\draw[->, thick] (state) -- (hess);
+\draw[->, thick] (hess) -- (spec);
+\draw[->, thick] (spec) -- (tr);
+\draw[->, thick] (tr) -- node[right, font=\footnotesize]{Target $|z'_t\rangle$} (bfgs);
+\draw[->, thick] (bfgs) -- (ind);
+\draw[->, thick] (ind) -- node[above, font=\footnotesize]{No (ULSP)} (comm);
+\draw[->, thick] (comm) -- (handoff);
+\coordinate (ret) at ([yshift=-0.42cm]comm.south);
+\coordinate (retlbl) at ([yshift=-0.40cm]ret);
+\draw[->, thick] (ind.south) -- (ind.south |- ret) -- node[midway, below, font=\footnotesize]{Yes (Satisfied)} (handoff.south |- ret) -- (handoff.south);
+\draw[->, thick] (handoff) -- node[left, font=\footnotesize]{Updated $U(\boldsymbol{\theta}_t)$} (state);
+
+% Group boxes
+\node[grp=blue!60!black, fit=(state)(hess)(spec)(tr), label={[blue!70!black, yshift=2pt]above:\textbf{Quantum Subroutine $Q$: Trust-Region Riemannian Quantum Newton}}] {};
+\node[grp=red!60!black, fit=(handoff)(comm)(ind)(bfgs)(retlbl), label={[red!70!black, yshift=-2pt]below:\textbf{Classical Subroutine $C$: Hybrid QNG + Depth-Aware Commutator Synthesis + Escape Probe}}] {};
+
+\end{tikzpicture}%
+}
+\caption{End-to-end hybrid architecture of the proposed TR-QN-NOM framework. Quantum subroutine $Q$ generates a spectral-filtered Riemannian Newton target $|z'_t\rangle$ within trust radius $\delta_{\mathrm{TR}}$, while classical subroutine $C$ replaces PPO with hybrid BFGS/QNG optimization, a depth-aware odd-$Y$ commutator pool, basin hand-off, and cached saddle-escape probing}\label{fig:architecture}
+\end{figure}
+
+\subsection{Trust-Region Riemannian Quantum Newton ($Q$)}\label{subsec:riem_newton}
+Rather than stepping linearly along $-\xi\mathcal{D}|z\rangle$, TR-QN-NOM exploits second-order curvature directly on the complex projective unit sphere $\langle z|z\rangle = 1$. Let $\mathcal{P}_\perp = \mathbb{I} - |z\rangle\langle z|$ denote the projector onto the tangent space orthogonal to $|z\rangle$.
+
+\subsubsection{Riemannian Hessian and Spectral Filtering}\label{subsubsec:spec_filter}
+For $p=1$ objectives with effective Hermitian operator $\mathcal{H}_{\mathrm{eff}} = \pm\mathcal{F}$ ($-$ for maximization, $+$ for minimization) and current expectation energy $E = \langle z|\mathcal{H}_{\mathrm{eff}}|z\rangle$, the exact Riemannian gradient and projected tangent Hessian are given by
+\begin{equation}
+  |g_\perp\rangle = \mathcal{P}_\perp(\mathcal{H}_{\mathrm{eff}} - E\mathbb{I})|z\rangle, \quad
+  \mathcal{H}_{\mathrm{tan}} = \mathcal{P}_\perp(\mathcal{H}_{\mathrm{eff}} - E\mathbb{I})\mathcal{P}_\perp.
+  \label{eq:riem_hessian}
+\end{equation}
+On non-convex landscapes or excited-state saddles (such as Hartree--Fock reference states), $\mathcal{H}_{\mathrm{tan}}$ contains negative or near-zero eigenvalues, causing an unregularized inverse $\mathcal{H}_{\mathrm{tan}}^{-1}$ to jump uphill or amplify noise. Consistent with spectral polynomial filtering in Quantum Singular Value Transformation (QSVT)~\cite{low2017optimal}, we eigendecompose $\mathcal{H}_{\mathrm{tan}} = \sum_k \lambda_k |v_k\rangle\langle v_k|$ and construct a positive-definite preconditioned Newton direction with damping floor $\mu > 0$ ($\mu = 0.05$):
+\begin{equation}
+  |\Delta z\rangle = -\mathcal{P}_\perp \left(\sum_k \frac{\langle v_k | g_\perp\rangle}{\max(|\lambda_k|, \mu)} |v_k\rangle\right).
+  \label{eq:newton_step}
+\end{equation}
+Because $\max(|\lambda_k|, \mu) > 0$, the directional derivative satisfies $\mathrm{Re}\langle g_\perp | \Delta z\rangle < 0$ whenever $|g_\perp\rangle \neq 0$, guaranteeing strict descent across both convex basins and saddle points while restoring quadratic Newton scaling near local minima.
+
+For quartic polynomial objectives ($p=2$), we embed $|z\rangle \in \mathbb{C}^D$ into $\mathbb{R}^{2D}$ via $x = [\mathrm{Re}(z), \mathrm{Im}(z)]^T$. Utilizing the exact analytical complex gradient from \eqref{eq:eff_grad}, $\mathbf{g}_{\mathbb{C}}(u) = 2\mathcal{P}_\perp \mathcal{D}(u)|u\rangle$ for $u = v/\|v\|$, we assemble the $2D \times 2D$ real tangent Hessian via central finite differences of the vector gradient $\mathbf{g}_{\mathbb{C}}$ ($4D$ gradient evaluations instead of $\mathcal{O}(D^2)$ scalar evaluations) and apply the identical positive-definite spectral filter~\eqref{eq:newton_step}.
+
+\subsubsection{Fidelity Trust-Region Gate}\label{subsubsec:tr_gate}
+From the depth bound $d_{\max} \approx \mathcal{O}(\xi^2 \|\mathcal{D}(\mathbf{z})\|^2)$ proved in~\cite{li2026learning}, overly large Hilbert-space steps $|\Delta z\rangle$ inflate the required depth of $\mathcal{T}(\boldsymbol{\alpha})$ needed to reach $0.998$ fidelity. TR-QN-NOM enforces an explicit trust-region cap $\delta_{\mathrm{TR}}$ ($\delta_{\mathrm{TR}} = 0.40$):
+\begin{equation}
+  |\Delta z_{\mathrm{TR}}\rangle = \min\!\left(1, \frac{\delta_{\mathrm{TR}}}{\|\Delta z\|}\right)|\Delta z\rangle, \quad
+  |\tilde{z}_t\rangle = |z_{t-1}\rangle + s|\Delta z_{\mathrm{TR}}\rangle, \quad
+  |z'_t\rangle = \frac{|\tilde{z}_t\rangle}{\||\tilde{z}_t\rangle\|},
+  \label{eq:trust_region}
+\end{equation}
+selecting the largest backtracking factor $s \in \{1, \tfrac{1}{2}, \tfrac{1}{4}, \tfrac{1}{8}\}$ that strictly decreases the objective. Near optimality, $\|\Delta z\| < \delta_{\mathrm{TR}}$ and $s=1$ recover full quadratic Newton convergence; far from optimality, $\delta_{\mathrm{TR}}$ keeps per-step target states close to the current manifold so 1--2 shallow gates suffice (Fig.~\ref{fig:geometry}a).
+
+\begin{figure}[t!]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[>=Stealth, font=\small]
+  % Left panel: Trust Region Geometry
+  \begin{scope}[shift={(0,0)}]
+    \draw[fill=gray!5, draw=gray!50, rounded corners=4pt] (-0.2,-0.3) rectangle (5.6,3.5);
+    \node[font=\small\bfseries] at (2.7,3.20) {(a) Trust-Region Conditioning};
+    % Elliptical contours
+    \draw[gray!60, rotate around={28:(3.85,1.45)}] (3.85,1.45) ellipse (1.65 and 0.55);
+    \draw[gray!60, rotate around={28:(3.85,1.45)}] (3.85,1.45) ellipse (1.05 and 0.35);
+    \draw[gray!60, rotate around={28:(3.85,1.45)}] (3.85,1.45) ellipse (0.48 and 0.16);
+    \fill[black] (3.85,1.45) circle (2.0pt) node[below right, font=\footnotesize]{$|z^\star\rangle$};
+    % Trust region disk around z_{t-1}
+    \coordinate (z0) at (1.15,1.60);
+    \draw[dashed, red!75!black, fill=red!8, opacity=0.85] (z0) circle (0.85cm);
+    \node[red!75!black, font=\footnotesize] at (1.15,2.65) {Trust region $\delta_{\mathrm{TR}}$};
+    \fill[blue!70!black] (z0) circle (2.2pt) node[left, font=\footnotesize]{$|z_{t-1}\rangle$};
+    % First-order zigzag
+    \draw[blue!75!black, thick, ->] (z0) -- (1.42,2.18) -- (1.85,1.55) -- (2.18,1.95) -- (2.52,1.52);
+    \node[blue!75!black, font=\footnotesize] at (1.85,0.48) {1st-order NOM (zigzag)};
+    % Newton TR path
+    \draw[red!80!black, very thick, ->] (z0) -- (1.98,1.52);
+    \draw[red!80!black, very thick, ->] (1.98,1.52) -- (3.76,1.45);
+    \node[red!80!black, font=\footnotesize] at (3.20,0.22) {TR-QN (curvature-aligned)};
+  \end{scope}
+
+  % Right panel: Parity Escape
+  \begin{scope}[shift={(6.1,0)}]
+    \draw[fill=gray!5, draw=gray!50, rounded corners=4pt] (-0.2,-0.3) rectangle (5.7,3.5);
+    \node[font=\small\bfseries] at (2.75,3.20) {(b) Parity-Barrier Escape ($H_{\mathrm{ham}}$)};
+    % Even parity well
+    \draw[blue!70!black, thick] (0.25,2.25) .. controls (0.85,1.15) and (1.75,1.15) .. (2.40,2.05);
+    % Symmetry barrier
+    \draw[orange!85!black, thick] (2.40,2.05) .. controls (2.68,2.55) and (2.92,2.55) .. (3.20,1.90);
+    % Odd parity well (true GS)
+    \draw[red!75!black, thick] (3.20,1.90) .. controls (3.80,0.35) and (4.70,0.35) .. (5.30,1.80);
+    \fill[blue!70!black] (1.30,1.42) circle (2.2pt);
+    \node[blue!70!black, font=\footnotesize, anchor=north] at (1.30,1.28) {$-1.91068$ (Sector Trap)};
+    \fill[red!75!black] (4.25,0.70) circle (2.2pt);
+    \node[red!75!black, font=\footnotesize, anchor=north] at (4.25,0.56) {$-2.68383$ (Exact $E_0$)};
+    \draw[dashed, orange!85!black] (2.80,0.20) -- (2.80,2.58);
+    \node[orange!70!black, font=\footnotesize] at (2.80,2.80) {$Z_0 Z_1 Z_2$ Parity Lock};
+    \draw[->, red!75!black, thick] (1.38,1.50) .. controls (2.25,2.15) and (3.40,1.70) .. (4.18,0.78);
+    \node[red!75!black, font=\footnotesize, fill=gray!5, inner sep=1.5pt] at (3.65,2.22) {Odd-$Y$ Pool + Probe};
+  \end{scope}
+\end{tikzpicture}%
+}
+
+
+\caption{Geometric mechanisms of TR-QN-NOM. (a) Preconditioned Riemannian Newton updates eliminate ill-conditioned zigzagging while $\delta_{\mathrm{TR}}$ bounds per-step jump distance and circuit depth. (b) Odd-$Y$ generators ($X_i Y_j, Y_i Z_j$) and finite-angle probing bridge symmetry-locked sectors such as the $-1.91068$ Hartree--Fock trap in $H_{\mathrm{ham}}$}\label{fig:geometry}
+\end{figure}
+
+\subsection{Hybrid BFGS--QNG Solver ($C$)}\label{subsec:bfgs_qng}
+To minimize $c_1(\boldsymbol{\theta})$ in \eqref{eq:c1_loss} without computing Jacobians unnecessarily on well-conditioned problems (such as quartic polynomials), TR-QN-NOM applies a two-stage hybrid parameter optimizer (Fig.~\ref{fig:subroutineC}). First, it invokes BFGS for up to 35 iterations. Only if BFGS stalls above the infidelity threshold ($c_1 > \epsilon_0$) does it escalate to Fubini--Study QNG.
+
+For any parameterized Pauli rotation $e^{-i\frac{\theta_k}{2} G_k}$ satisfying $G_k^2 = \mathbb{I}$ (including all single-qubit $R_x, R_y, R_z$ and two-qubit $e^{-i\frac{\theta_k}{2}P_i P_j}$ rotations), differentiating yields the exact shifted-circuit identity
+\begin{equation}
+  \frac{\partial |\psi(\boldsymbol{\theta})\rangle}{\partial \theta_k} = \frac{1}{2}\left|\psi(\boldsymbol{\theta} + \pi\mathbf{e}_k)\right\rangle,
+  \label{eq:exact_deriv}
+\end{equation}
+which constructs the state Jacobian $J_{:,k} = |\partial_k\psi\rangle$ using only one shifted circuit evaluation per parameter (avoiding finite-difference step tuning). From $J$, we obtain the exact infidelity gradient $\nabla_{\boldsymbol{\theta}} c_1 = -2\,\mathrm{Re}(\langle\psi|z'\rangle \langle z'|J\rangle)$ and Fubini--Study metric tensor
+\begin{equation}
+  G_{ij} = \mathrm{Re}\!\left(\langle\partial_i\psi|\partial_j\psi\rangle - \langle\partial_i\psi|\psi\rangle\langle\psi|\partial_j\psi\rangle\right),
+  \label{eq:fubini}
+\end{equation}
+and execute damped Gauss--Newton updates $\Delta\boldsymbol{\theta} = -(G + \lambda I)^{-1}\nabla_{\boldsymbol{\theta}} c_1$ ($\lambda = 10^{-4}$) with backtracking line search. Because $c_1$ measures squared Hilbert-space overlap, QNG acts as an exact Gauss--Newton solver on quantum state fidelity.
+
+\subsection{Odd-$Y$ Commutator Pool and Depth-Aware Selection}\label{subsec:odd_y_pool}
+When $c_1 > \epsilon_0$ persists after QNG refinement, an ULSP is confirmed and a shallow block $\mathcal{T}(\boldsymbol{\alpha})$ is synthesized. Rather than training a PPO agent over many episodes, we construct a discrete operator pool $\mathcal{P}$ containing all single-qubit rotations $\{R_x, R_y, R_z\}$ and all nine two-qubit Pauli rotations $\{e^{-i\frac{\alpha}{2} P_i \otimes P_j} \mid P_1, P_2 \in \{X, Y, Z\}\}$ (all pairs for $n \le 4$; nearest-neighbor ring for $n > 4$).
+
+\begin{proposition}[Parity and Real-Amplitude Coupling of Odd-$Y$ Generators]\label{prop:odd_y}
+Let $|\psi\rangle$ and target $|z'\rangle$ be real-valued states in the computational basis, and consider $U_G(\alpha) = \exp(-i\frac{\alpha}{2} G)$ for a real or complex Pauli tensor string $G$. The first-order infidelity gradient at $\alpha = 0$ is nonzero only if $G$ contains an odd number of $Y$ Pauli factors.
+\end{proposition}
+\begin{proof}
+Differentiating $c_2(\alpha) = 1 - |\langle z' | U_G(\alpha) | \psi \rangle|^2$ at $\alpha=0$ gives
+\begin{equation}
+  \left.\frac{\partial c_2}{\partial \alpha}\right|_{\alpha=0}
+  = -2\,\mathrm{Re}\!\left(\langle\psi|z'\rangle \langle z'|\!\left(-\tfrac{i}{2}G|\psi\rangle\right)\!\right)
+  = -\mathrm{Im}\!\left(\langle\psi|z'\rangle\langle z'|G|\psi\rangle\right).
+  \label{eq:comm_grad}
+\end{equation}
+Because $X$ and $Z$ have purely real matrix entries while $Y$ has purely imaginary entries, $G$ is purely real whenever it contains an even number of $Y$ operators ($XX, YY, ZZ, XZ, ZX$), making $\langle\psi|z'\rangle\langle z'|G|\psi\rangle \in \mathbb{R}$ and forcing \eqref{eq:comm_grad} to vanish identically. Conversely, generators containing an odd number of $Y$ factors ($Y_q, X_i Y_j, Y_i X_j, Y_i Z_j, Z_i Y_j$) yield purely imaginary $G|\psi\rangle$ and preserve real-valued state transitions.
+\end{proof}
+
+As shown in Fig.~\ref{fig:subroutineC}, evaluating \eqref{eq:comm_grad} for every $G_k \in \mathcal{P}$ requires only single inner products with zero inner optimization loops. Candidates are ranked by a hardware-depth-penalized score:
+\begin{equation}
+  S(G_k) = \frac{\left|\partial_\alpha c_2|_{0}\right|}{1 + 1.5\,\Delta d(G_k)},
+  \label{eq:depth_score}
+\end{equation}
+where $\Delta d(G_k)$ denotes the incremental circuit depth increase when appending $G_k$ (counting single-qubit gates as depth 1 and two-qubit $P_i P_j$ rotations conservatively as depth 3 via their exact $\mathrm{CNOT}\text{--}R\text{--}\mathrm{CNOT}$ decomposition, Fig.~\ref{fig:circuits}a). The factor $1.5\,\Delta d$ prioritizes parallel single-qubit rotations whenever expressive (Fig.~\ref{fig:circuits}b), inserting entangling gates only when single-qubit gradients are insufficient.
+
+\begin{figure}[t!]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  >=Stealth,
+  font=\footnotesize,
+  box/.style={rectangle, rounded corners=3pt, draw=#1, fill=#1!7, thick, align=center, minimum height=0.85cm},
+  grp/.style={rectangle, rounded corners=5pt, dashed, draw=gray!60, inner sep=6pt}
+]
+  % Left: Hybrid Optimizer
+  \node[box=red!70!black, text width=2.45cm] (bfgs) {Stage 1: Fast BFGS\\(35 steps on $c_1$)};
+  \node[box=orange!80!black, text width=2.55cm, right=0.65cm of bfgs] (chk) {Check $c_1 \le \epsilon_0$\\Escalate if $> \epsilon_0$};
+  \node[box=purple!70!black, text width=2.95cm, right=1.10cm of chk] (qng) {Stage 2: Shifted QNG\\$J_{:,k}=\frac{1}{2}|\psi(\boldsymbol{\theta}+\pi\mathbf{e}_k)\rangle$\\$(G+\lambda I)^{-1}\nabla c_1$};
+
+  \draw[->, thick] (bfgs) -- (chk);
+  \draw[->, thick] (chk) -- node[above, font=\scriptsize, yshift=1pt]{$c_1 > \epsilon_0$} (qng);
+
+  % Bottom: Commutator Pool & Selection
+  \node[box=blue!70!black, text width=3.95cm, below=1.25cm of bfgs, xshift=1.15cm] (pool) {\textbf{9-Pair Two-Qubit Pool $\mathcal{P}$}\\Even-$Y$: $XX, YY, ZZ, XZ, ZX$\\Odd-$Y$: $XY, YX, YZ, ZY$ + $R_{x,y,z}$};
+  \node[box=teal!70!black, text width=3.75cm, right=0.70cm of pool] (score) {\textbf{1-Shot Depth Scoring}\\$|\partial_\alpha c_2|_0| = |\mathrm{Im}(\langle\psi|z'\rangle\langle z'|G_k|\psi\rangle)|$\\Rank by $S(G_k)=\frac{|\partial_\alpha c_2|_0|}{1+1.5\Delta d_k}$};
+  \node[box=green!50!black, text width=2.65cm, right=0.70cm of score] (append) {\textbf{Greedy Append}\\Add top gate, run\\BFGS on $\mathcal{T}(\boldsymbol{\alpha})$};
+
+  \draw[->, thick] (qng.south) -- ++(0,-0.45) -| (pool.north);
+  \draw[->, thick] (pool) -- (score);
+  \draw[->, thick] (score) -- (append);
+\end{tikzpicture}%
+}
+\caption{Detailed synthesis pipeline in classical subroutine $C$: fast BFGS optimization escalates to $\pi$-shifted Fubini--Study QNG only when needed, while the odd-$Y$-complete Pauli pool scores candidate gates in one pass via depth-penalized analytical gradients}\label{fig:subroutineC}
+\end{figure}
+
+\begin{figure}[t!]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  >=Stealth,
+  font=\footnotesize,
+  gate/.style={rectangle, draw=black, fill=blue!10, thick, minimum width=0.65cm, minimum height=0.50cm, inner sep=1pt},
+  rot/.style={rectangle, draw=black, fill=red!12, thick, minimum width=0.75cm, minimum height=0.50cm, inner sep=1pt},
+  p2q/.style={rectangle, draw=black, fill=teal!15, thick, minimum width=0.95cm, minimum height=1.18cm, inner sep=2pt},
+  ctrl/.style={circle, fill=black, inner sep=1.6pt},
+  targ/.style={circle, draw=black, thick, inner sep=3.2pt, path picture={\draw (path picture bounding box.north)--(path picture bounding box.south) (path picture bounding box.west)--(path picture bounding box.east);}}
+]
+  % (a) Hardware decomposition of P2Q = R_XY (depth 3)
+  \node[font=\small\bfseries, anchor=west] at (0, 2.35) {(a) Two-Qubit Odd-$Y$ Block $e^{-i\frac{\alpha}{2} X_0 Y_1}$ $\equiv$ Depth 3 Decomposition};
+  \foreach \y/\q in {1.65/0, 0.90/1} {
+    \node[anchor=east] at (0.35, \y) {$q_{\q}$};
+    \draw[thick] (0.45, \y) -- (3.15, \y);
+    \draw[thick] (3.95, \y) -- (8.85, \y);
+  }
+  \node[p2q] at (1.80, 1.275) {$R_{X_0 Y_1}(\alpha)$};
+  \node[font=\large] at (3.55, 1.275) {$\equiv$};
+  \node[gate] at (4.50, 1.65) {$H$};
+  \node[gate] at (4.50, 0.90) {$R_x^\dagger$};
+  \node[ctrl] (c1) at (5.45, 1.65) {};
+  \node[targ] (t1) at (5.45, 0.90) {};
+  \draw[thick] (c1) -- (t1);
+  \node[rot] at (6.35, 0.90) {$R_z(\alpha)$};
+  \node[ctrl] (c2) at (7.25, 1.65) {};
+  \node[targ] (t2) at (7.25, 0.90) {};
+  \draw[thick] (c2) -- (t2);
+  \node[gate] at (8.20, 1.65) {$H$};
+  \node[gate] at (8.20, 0.90) {$R_x$};
+
+  % (b) Parallel 1Q Layer Expansion for Global Z^n under Dmax=5
+  \node[font=\small\bfseries, anchor=west] at (0, 0.05) {(b) Depth-Aware Parallel Expansion on Global $Z^{\otimes 4}$ ($D_{\max}=5$, Total Depth $= 2 \le 5$)};
+  \foreach \y/\q in {-0.55/0, -1.05/1, -1.55/2, -2.05/3} {
+    \node[anchor=east] at (0.35, \y) {$|0\rangle_{q_{\q}}$};
+    \draw[thick] (0.45, \y) -- (4.30, \y);
+    \node[gate] at (1.50, \y) {$R_y(\pi/4)$};
+    \node[rot] at (3.25, \y) {$R_y(\alpha_{\q})$};
+  }
+  \draw[dashed, gray!70] (2.35, -2.35) -- (2.35, -0.25);
+  \draw[dashed, gray!70] (4.15, -2.35) -- (4.15, -0.25);
+  \node[draw=gray!55, fill=gray!5, rounded corners=3pt, inner sep=5pt, font=\scriptsize, anchor=west, align=left] at (4.55, -1.30) {
+    \textbf{Depth accounting:}\\
+    $\bullet$ Ref layer $R_y(\pi/4)$: Depth $1$\\
+    $\bullet$ Commutator layer $R_y(\alpha_q)$: Depth $+1$\\
+    $\bullet$ Zero-depth parameter kick if stalled\\
+    $\Rightarrow$ Reaches $0.00000$ within $D_{\max}=5$
+  };
+\end{tikzpicture}%
+}
+\caption{Quantum circuit representations synthesized by TR-QN-NOM. (a) Any odd-$Y$ two-qubit Pauli rotation ($e^{-i\frac{\alpha}{2}X_0 Y_1}$) decomposes into two CNOTs and single-qubit rotations, conservatively counted as depth~3 in all experiments ($R_x$ denotes $R_x(\pi/2)$). (b) On global observables ($Z^{\otimes n}$), depth-penalized scoring selects parallel single-qubit $R_y$ gates ($\Delta d = 1$), achieving exact optimality well below $D_{\max}=5$}\label{fig:circuits}
+\end{figure}
+
+\subsection{Basin Hand-Off and Cached Saddle-Escape Probe}\label{subsec:basin_handoff}
+Following the adaptive hand-off strategy suggested in~\cite{li2026learning}, once $c_1 \le \epsilon_0$ holds for two consecutive iterations ($t \ge 3$), TR-QN-NOM performs a lightweight direct BFGS polish (15 iterations) on $f(U(\boldsymbol{\theta})|0\rangle)$, accepting parameters only if the objective strictly decreases. This transitions smoothly from Hilbert-space tracking to quadratic local refinement without appending extra gates.
+
+Conversely, if cost progress stalls ($|f_t - f_{t-1}| < 10^{-4}$), a cached symmetry-escape probe verifies whether optimization is trapped in a discrete parity sector or flat saddle (Fig.~\ref{fig:geometry}b). Provided the current objective $f_t \neq f_{\mathrm{cache}}$, the probe updates $f_{\mathrm{cache}} \leftarrow f_t$ and tests finite-angle $R_y(0.8)$ insertions on each qubit (respecting $D_{\max}$) followed by 20 BFGS steps. If the ansatz is already saturated at $D_{\max}$ and no structural addition improves the cost, a \emph{zero-depth parameter kick} perturbs existing parameters sequentially ($\theta_k \leftarrow \theta_k + 1.0$) with brief BFGS polishing, escaping saddles such as the $0.50$ plateau in $Z^{\otimes n}$ without increasing circuit depth. Caching $f_{\mathrm{cache}}$ ensures the probe executes at most once per stationary plateau.
+
+\begin{algorithm}[t!]
+\small
+\caption{Trust-Region Quantum-Newton Nested Optimization (TR-QN-NOM)}\label{alg:trqnnom}
+\KwIn{Initial ansatz $U(\boldsymbol{\theta}_0)$, pool $\mathcal{P}$, threshold $\epsilon_0$, trust radius $\delta_{\mathrm{TR}}$, depth cap $D_{\max}$, iterations $T_{\max}$.}
+\KwOut{Trained PQC $U(\boldsymbol{\theta}_t)$ and final cost $f(|z_t\rangle)$.}
+Initialize $|z_0\rangle \leftarrow U(\boldsymbol{\theta}_0)|0\rangle$, $\text{ok} \leftarrow 0$, $f_{\mathrm{cache}} \leftarrow \varnothing$\;
+\For{$t = 1, \dots, T_{\max}$}{
+  Compute Riemannian gradient $|g_\perp\rangle$ and tangent Hessian $\mathcal{H}_{\mathrm{tan}}$ via \eqref{eq:riem_hessian}\;
+  Compute spectral-filtered Newton step $|\Delta z\rangle$ via \eqref{eq:newton_step}\;
+  Apply trust region $\delta_{\mathrm{TR}}$ and backtracking line search \eqref{eq:trust_region} $\rightarrow |z'_t\rangle$\;
+  Optimize $\boldsymbol{\theta}_t$ on $U$ via BFGS; if $c_1 > \epsilon_0$, escalate to QNG \eqref{eq:exact_deriv}--\eqref{eq:fubini}\;
+  \eIf{$c_1 \le \epsilon_0$}{
+    $\text{ok} \leftarrow \text{ok} + 1$\;
+  }{
+    $\text{ok} \leftarrow 0$\;
+    \If{$\mathrm{depth}(U) < D_{\max}$}{
+      Score all $G_k \in \mathcal{P}$ via \eqref{eq:comm_grad}--\eqref{eq:depth_score} and grow $\mathcal{T}(\boldsymbol{\alpha})$ until $c_2 \le \epsilon_0$ or depth limit\;
+      Update $U \leftarrow \mathcal{T}(\boldsymbol{\alpha})U(\boldsymbol{\theta}_t)$\;
+    }
+  }
+  \If{$\text{ok} \ge 2$ \textbf{and} $t \ge 3$}{
+    Run direct BFGS polish on $f(U(\boldsymbol{\theta})|0\rangle)$ (keep if strictly improved)\;
+  }
+  \If{$|f_t - f_{t-1}| < 10^{-4}$ \textbf{and} $f_t \neq f_{\mathrm{cache}}$}{
+    $f_{\mathrm{cache}} \leftarrow f_t$\;
+    Probe $R_y(0.8)$ within $D_{\max}$ or apply zero-depth kick $\theta_k + 1.0$ with BFGS polish\;
+  }
+}
+\end{algorithm}
+
+\subsection{Algorithmic Complexity Analysis}\label{subsec:complexity}
+Table~\ref{tab:complexity} contrasts per-iteration properties and asymptotic scaling across all four paradigms. Baseline NOM requires $N_{\mathrm{ep}}$ PPO episodes per ULSP expansion, each executing inner parameter optimizations over $d_{\max}$ steps, yielding $\mathcal{O}((Q + \mathrm{poly}\log d)/\epsilon_p)$ coupling complexity~\cite{li2026learning}. TR-QN-NOM eliminates PPO neural networks and episodic trial rollouts entirely, replacing them with $|\mathcal{P}| = \mathcal{O}(n^2)$ (for all-to-all $n \le 4$) or $\mathcal{O}(n)$ (nearest-neighbor $n > 4$) single-shot inner products and $m$ shifted evaluations for QNG invoked solely when BFGS stalls. Simultaneously, second-order preconditioning reduces outer iteration scaling from linear $\mathcal{O}(\log(1/\varepsilon))$ to quadratic $\mathcal{O}(\log\log(1/\varepsilon))$ inside local basins.
+
+\begin{table}[t!]
+\centering
+\caption{Algorithmic properties and per-iteration complexity across variational and nested PQC learning schemes}\label{tab:complexity}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}p{1.80cm}p{2.05cm}p{2.10cm}p{2.60cm}p{2.70cm}@{}}
+\toprule
+\textbf{Property} & \textbf{Standard PQC} & \textbf{ADAPT-VQE} & \textbf{Baseline NOM (RL)} & \textbf{TR-QN-NOM (Ours)} \\
+\midrule
+BP sensitivity & High (deep rand.) & Reduced vs.\ std. & Reduced (layerwise) & Reduced ($\delta_{\mathrm{TR}}$ + QNG) \\
+ULSP mitigation & High (fixed) & Moderate (stalls) & Explicit ($c_1$ + PPO) & Explicit ($c_1$ + Odd-$Y$) \\
+Step order & 1st-order shift & 1st-order pool & 1st-order Hilbert & 2nd-order TR Newton \\
+Symmetry escape & None & Fixed-sector stalls & Random PPO search & Cached probe + kick \\
+Outer rate & Linear & Linear / stagnant & Linear & Quadratic in basin \\
+Per-step cost & $\mathcal{O}(m)$ & $\mathcal{O}(|\mathcal{S}| + m)$ & $\mathcal{O}(\frac{Q+\mathrm{poly}\log d}{\epsilon_p})$ & $\mathcal{O}(Q_{\mathrm{QN}} + |\mathcal{P}| + m^2)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ==============================================================================
+\section{Experimental Setup and Implementation Details}\label{sec:setup}
+% ==============================================================================
+All numerical experiments were executed in an exact statevector simulator implemented in NumPy, SciPy, and PyTorch (CPU) with fixed random seeding ($\mathrm{SEED}=42$) and identical initial circuits, cost functions, and outer iteration budgets across all compared methods. To maintain a hardware-fair circuit-depth comparison, two-qubit Pauli rotations $e^{-i\frac{\alpha}{2}P_i P_j}$ synthesized by TR-QN-NOM are conservatively assigned depth~3 ($\mathrm{CNOT}\text{--}R\text{--}\mathrm{CNOT}$), whereas single-qubit rotations and $\mathrm{CNOT}$ gates count as depth~1. Following Li et al.~\cite{li2026learning}, the infidelity stopping threshold is fixed at $\epsilon_0 = 0.002$ (corresponding to state fidelity $0.998$). Table~\ref{tab:setup} summarizes the four benchmark suites, and details are provided below:
+
+\begin{enumerate}
+  \item \textbf{4-Qubit Max-Cut ($p=1$):} Maximization of the normalized cut Hamiltonian $\frac{1}{2}H_c = \frac{1}{4}\sum_{\langle i,j\rangle}(I - Z_i Z_j)$ on a 4-vertex ring graph (exact optimum $2.0$), initialized from a depth-1 QAOA-like ansatz ($R_y$--$\mathrm{CNOT}$--$R_z$) with uniform random angles in $[-0.8, 0.8]$ across 4 seeds over 25 outer iterations.
+  \item \textbf{Quartic Polynomial Optimization ($p=2$):} Minimization of $f(Z) = \langle z|^{\otimes 2} (\sigma_x^{\otimes 4} + \sigma_y^{\otimes 4} + \sigma_z^{\otimes 4})|z\rangle^{\otimes 2}$ ($Z=(1,z_1,z_2,z_3)$, global minimum $0.0$) across 5 initial states uniformly spaced on the radius-$1.3$ circle in the $(z_1,z_2)$ plane ($z_3=0$) over 20 iterations.
+  \item \textbf{4-Qubit Spin Hamiltonian (Hartree--Fock Init):} Ground-state minimization of $H_{\mathrm{ham}} = -Z_0 - Z_1 + 0.5 X_0 X_1 + 0.5 Y_1 Y_2 + 0.5 Z_2 Z_3 + 0.3 X_0 X_2$ (exact ground energy $E_0 = -2.68383$) initialized from the product state $|1100\rangle$ ($E = +2.50000$) over 25 iterations. Notably, $H_{\mathrm{ham}}$ commutes with $Z_0 Z_1 Z_2$, creating an adversarial parity-symmetry trap at $E = -1.91068$ for ADAPT-VQE and parity-preserving ans\"atze.
+  \item \textbf{Global Observables under Depth Cap ($D_{\max}=5$):} Minimization of the global projector $O_{\mathrm{glob}} = \frac{1}{2}(I + Z^{\otimes n})$ for $n \in \{4,6\}$ qubits (global minimum $0.0$) starting from $R_y(\pi/4)^{\otimes n}|0\rangle^{\otimes n}$, averaged over 3 random seeds over 15 iterations, benchmarked against Baseline NOM (RL) and a Standard Fixed PQC (depth-5 hardware-efficient ansatz trained via exact parameter-shift Adam).
+\end{enumerate}
+
+\begin{table}[t!]
+\centering
+\caption{Summary of benchmark problem formulations, initial circuits, iteration budgets, and baseline hyperparameters}\label{tab:setup}
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.20cm}c>{\raggedright\arraybackslash}p{2.65cm}c>{\raggedright\arraybackslash}p{2.25cm}>{\raggedright\arraybackslash}p{2.00cm}@{}}
+\toprule
+\textbf{Task} & \textbf{Qubits} & \textbf{Init.\ State / Circuit} & \textbf{Iters/Runs} & \textbf{Target Optimum} & \textbf{Baselines} \\
+\midrule
+Max-Cut Ring & $4$ & $R_y$-CNOT-$R_z$ ($D{=}1$) & $25$ / $4$ & $2.00000$ (Max) & NOM Ideal, NOM RL \\
+Quartic Poly ($p=2$) & $2$ & 7-param.\ circle ($r=1.3$) & $20$ / $5$ & $0.00000$ (Min) & NOM Ideal, NOM RL \\
+Spin Hamiltonian & $4$ & Hartree--Fock $|1100\rangle$ & $25$ / $1$ & $-2.68383$ ($E_0$) & ADAPT-VQE, NOM \\
+Global $Z^{\otimes 4}, Z^{\otimes 6}$ & $4, 6$ & $R_y(\pi/4)^{\otimes n}|0\rangle$ & $15$ / $3$ & $0.00000$ ($D_{\max}=5$) & Std.\ PQC, NOM RL \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ==============================================================================
+\section{Results and Comparative Analysis}\label{sec:results}
+% ==============================================================================
+Table~\ref{tab:main_results} reports the complete quantitative benchmark results across all five experimental tasks, while Fig.~\ref{fig:convergence} and Fig.~\ref{fig:efficiency} visualize iteration-wise trajectories, wall-clock runtime speedups, and final circuit depths and all data avilabel ~\footnote{\scriptsize Source code:~\href{https://github.com/Misbahul624/Performance-Analysis-of-Classical-Optimizers-in-QAOA-for-Graph-Based-Problems}{GitHub Repository}
+\label{foot:github_repo}}
+.
+
+\begin{table}[t!]
+\centering
+\caption{Quantitative comparison between Baseline NOM (RL), ADAPT-VQE, and TR-QN-NOM across all five benchmark tasks. Bold entries indicate best performance on converged runs (Baseline NOM stalled far from optimum on Max-Cut, 4Q Ham, and Global $Z^{\otimes 6}$)}\label{tab:main_results}
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{1.7pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.55cm}lcccc@{}}
+\toprule
+\textbf{Benchmark Task} & \textbf{Method} & \textbf{Final Cost/$E$} & \textbf{Iters ($\le 10^{-3}$)} & \textbf{Depth} & \textbf{Time (s)} \\
+\midrule
+\multirow{2}{2.55cm}{Max-Cut 4Q ($\text{opt}=2.0$)}
+  & Baseline NOM (RL) & $1.48112$ & $25.0$ & $\mathbf{12.5}$ & $24.65$ \\
+  & TR-QN-NOM (Ours)  & $\mathbf{2.00000}$ & $\mathbf{5.8}$ & $17.8$ & $\mathbf{11.99}$ \\
+\midrule
+\multirow{2}{2.55cm}{Polynomial $p=2$ ($\text{opt}=0.0$)}
+  & Baseline NOM (RL) & $0.00000$ & $5.0$ & $4.0$ & $\mathbf{0.24}$ \\
+  & TR-QN-NOM (Ours)  & $\mathbf{0.00000}$ & $\mathbf{3.6}$ & $\mathbf{4.0}$ & $0.26$ \\
+\midrule
+\multirow{3}{2.55cm}{4Q Hamiltonian ($E_0 = -2.68383$)}
+  & ADAPT-VQE         & $-1.91068$ & $>\max$ & pool & -- \\
+  & Baseline NOM (RL) & $-1.13626$ & $>\max$ & $44$ & $29.64$ \\
+  & TR-QN-NOM (Ours)  & $\mathbf{-2.68383}$ & $\mathbf{5}$ & $\mathbf{10}$ & $\mathbf{0.49}$ \\
+\midrule
+\multirow{2}{2.55cm}{Global $Z^{\otimes 4}$ ($D_{\max}=5$)}
+  & Baseline NOM (RL) & $0.00275$ & -- & $5.0$ & $1.54$ \\
+  & TR-QN-NOM (Ours)  & $\mathbf{0.00000}$ & -- & $\mathbf{5.0}$ & $\mathbf{0.51}$ \\
+\midrule
+\multirow{2}{2.55cm}{Global $Z^{\otimes 6}$ ($D_{\max}=5$)}
+  & Baseline NOM (RL) & $0.49299$ & -- & $5.0$ & $\mathbf{2.71}$ \\
+  & TR-QN-NOM (Ours)  & $\mathbf{0.00000}$ & -- & $\mathbf{5.0}$ & $3.32$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig3_benchmarks.png}
+\caption{Iteration-wise convergence across the four experimental suites: (1) Max-Cut scaled objective $H_c/2$, (2) quartic polynomial ($p=2$) log-cost trajectory demonstrating quadratic vs.\ linear decay, (3) 4-qubit Hamiltonian energy from Hartree--Fock initialization against ADAPT-VQE and exact $E_0=-2.6838$, and (4) global observable $Z^{\otimes n}$ ($n=4,6$) under depth cap $D_{\max}=5$}\label{fig:convergence}
+\end{figure}
+
+\subsection{Max-Cut and Quartic Polynomial Optimization}\label{subsec:maxcut_poly}
+On 4-qubit Max-Cut (Fig.~\ref{fig:convergence}, Panel~1), Baseline NOM (RL) climbs gradually and reaches only $1.48112$ by iteration~25 ($24.65\,\mathrm{s}$). In contrast, TR-QN-NOM clears the $1.0$ plateau and converges to the exact global optimum $\mathbf{2.00000}$ in an average of $\mathbf{5.8}$ iterations and $\mathbf{11.99\,\mathrm{s}}$ ($2.1\times$ faster). Although Baseline NOM ends at depth $12.5$ versus $17.8$ for TR-QN-NOM, this reflects premature stalling of the baseline far below the optimal cut.
+
+On the $p=2$ polynomial benchmark (Fig.~\ref{fig:convergence}, Panel~2), the logarithmic cost curve directly confirms second-order acceleration: Baseline NOM (both Ideal and RL) exhibits linear decay on the log scale, requiring $19$ outer iterations to reach $10^{-12}$ ($5.0$ iterations to $\le 10^{-3}$). TR-QN-NOM exhibits sharp quadratic drop-off, reaching $10^{-12}$ within $4$--$5$ iterations ($\mathbf{3.6}$ iterations to $\le 10^{-3}$) at identical depth $4.0$ and matched runtime ($0.26\,\mathrm{s}$ vs.\ $0.24\,\mathrm{s}$), verifying that our BFGS-first hybrid solver introduces negligible overhead on low-dimensional manifolds.
+
+\subsection{4-Qubit Spin Hamiltonian and Parity Escape}\label{subsec:spin_ham}
+The strongest differentiation occurs on the 4-qubit Hamiltonian starting from $|1100\rangle$ ($E=+2.50000$, Fig.~\ref{fig:convergence}, Panel~3). ADAPT-VQE quickly converges to $-1.91068$ and plateaus indefinitely because all even-parity excitations remain confined to the $+1$ sector of $Z_0 Z_1 Z_2$. Baseline NOM (RL) partially breaks parity via random PPO gate sampling, yet stalls at $-1.13626$ after accumulating depth $44$ in $29.64\,\mathrm{s}$. TR-QN-NOM breaks through the $-1.91068$ symmetry barrier at iteration~4--5 via its odd-$Y$ commutator pool and cached symmetry-escape probe, reaching exact ground-state energy $\mathbf{-2.68383}$ in $\mathbf{5}$ iterations, depth $\mathbf{10}$ ($4.4\times$ shallower than Baseline NOM), and $\mathbf{0.49\,\mathrm{s}}$ ($\mathbf{60.5\times}$ faster).
+
+\subsection{Global Observables Under Strict Depth Cap}\label{subsec:global_obs}
+Under $D_{\max}=5$ (Fig.~\ref{fig:convergence}, Panel~4), Standard Fixed PQC optimizes all $2n\cdot D_{\max}$ parameters simultaneously from iteration~0, yielding an initial drop before saturating above zero ($\approx 0.022$ for $n=4$, $\approx 0.047$ for $n=6$). Baseline NOM (RL) attains $0.00275$ for $n=4$ ($1.54\,\mathrm{s}$) but suffers severe barren-plateau stagnation at $0.49299$ for $n=6$ ($2.71\,\mathrm{s}$). By combining depth-aware parallel $R_y$ expansion with zero-depth parameter kicks, TR-QN-NOM escapes the $0.50$ saddle at iteration~6 ($n=4$) and iteration~12 ($n=6$), achieving exact $\mathbf{0.00000}$ on both $Z^{\otimes 4}$ ($0.51\,\mathrm{s}$, $3.0\times$ faster) and $Z^{\otimes 6}$ ($3.32\,\mathrm{s}$) while strictly honoring $D_{\max}=5.0$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.90\textwidth]{fig4_efficiency.pdf}
+\caption{Efficiency comparison across all five benchmarks derived from Table~\ref{tab:main_results}. (a) Wall-clock runtime on a logarithmic scale showing up to $60.5\times$ speedup on 4Q Ham. (b) Final circuit depth; hatched blue bars highlight tasks where Baseline NOM (RL) failed to reach within $10^{-3}$ of optimality, whereas TR-QN-NOM reached exact optimality on all five tasks}\label{fig:efficiency}
+\end{figure}
+
+\subsection{Ablation Study and Pareto Efficiency}\label{subsec:ablation}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} isolate the contribution of each architectural component across three progressively refined variants evaluated on identical problem instances:
+\begin{enumerate}
+  \item \textbf{Uncapped QN-NOM:} Applying second-order Quantum Newton without a trust-region cap ($\delta_{\mathrm{TR}}$) and using trial-loop CNOT optimizations achieves $-2.65510$ on 4Q Ham, but causes depth explosion ($59$) and high runtime ($75.82\,\mathrm{s}$) while leaving Max-Cut at $1.50025$.
+  \item \textbf{TR-QN-NOM (No Escape Probe / Equal Depth Weight):} Adding $\delta_{\mathrm{TR}}$ and single-shot commutator selection cuts Max-Cut runtime to $1.96\,\mathrm{s}$ ($2.00000$) and 4Q Ham runtime to $0.11\,\mathrm{s}$ (depth $10$), yet stops at the parity trap ($-1.91068$) on 4Q Ham and the $0.50007$ saddle on Global $Z^{\otimes 6}$.
+  \item \textbf{Full TR-QN-NOM:} Adding the $1.5\,\Delta d$ depth penalty, cached symmetry-escape probe, and zero-depth kick preserves shallow depth ($10$ on 4Q Ham, $17.8$ on Max-Cut) and dominates the Pareto frontier in Fig.~\ref{fig:ablation}a, achieving exact global optimality across all five tasks simultaneously.
+\end{enumerate}
+
+\begin{table}[t!]
+\centering
+\caption{Ablation analysis isolating the effects of the trust region ($\delta_{\mathrm{TR}}$), depth-aware commutator weighting ($1.5\Delta d$), and cached escape probe + zero-depth kick across identical problem instances}\label{tab:ablation}
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{2.90cm}>{\raggedright\arraybackslash}p{2.20cm}>{\raggedright\arraybackslash}p{2.20cm}cc@{}}
+\toprule
+\textbf{Variant} & \textbf{Configuration} & \textbf{Max-Cut ($D$) / $t$} & \textbf{4Q Ham ($D$) / $t$} & \textbf{$Z^{\otimes 4}$} & \textbf{$Z^{\otimes 6}$} \\
+\midrule
+Uncapped QN-NOM & 2nd-order $Q$, no $\delta_{\mathrm{TR}}$ & $1.50025$ ($15.2$)\newline$9.82\,\mathrm{s}$ & $-2.65510$ ($59$)\newline$75.82\,\mathrm{s}$ & -- & -- \\
+TR-QN-NOM (Base) & $+\delta_{\mathrm{TR}}$, 1-shot, no probe & $2.00000$ ($26.2$)\newline$1.96\,\mathrm{s}$ & $-1.91068$ ($10$)\newline$0.11\,\mathrm{s}$ & $0.000$ & $0.500$ \\
+\textbf{Full TR-QN-NOM} & $+1.5\Delta d$ + probe + kick & $\mathbf{2.00000}$ ($\mathbf{17.8}$)\newline$11.99\,\mathrm{s}$ & $\mathbf{-2.68383}$ ($\mathbf{10}$)\newline$\mathbf{0.49\,\mathrm{s}}$ & $\mathbf{0.000}$ & $\mathbf{0.000}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{fig7_ablation_pareto.pdf}
+\caption{Ablation trade-off analysis from Tables~\ref{tab:main_results} and~\ref{tab:ablation}. (a) Energy error $|E - E_0|$ vs.\ runtime on 4Q Ham, showing Full TR-QN-NOM dominating the optimal bottom-left corner ($0.49\,\mathrm{s}$, exact $E_0$). (b) Circuit depth comparison across variants showing how $\delta_{\mathrm{TR}}$ and $1.5\Delta d$ prevent depth blow-up while maintaining optimality}\label{fig:ablation}
+\end{figure}
+
+% ==============================================================================
+\section{Discussion and Limitations}\label{sec:discussion}
+% ==============================================================================
+Our empirical findings confirm the central architectural premise raised in~\cite{li2026learning}: decoupling global Hilbert-space exploration from parameter-space traps while returning control to efficient local optimizers once inside a favorable basin resolves both barren-plateau sensitivity and long-term nested overhead. Nevertheless, three limitations suggest promising avenues for further investigation:
+
+\subsection{Hardware Scaling of Tangent Eigendecomposition}\label{subsec:hw_scaling}
+In our statevector benchmarks ($n \le 6$), the projected Hessian $\mathcal{H}_{\mathrm{tan}}$ is diagonalized explicitly in $\mathcal{O}(D^3)$ classical time. On fault-tolerant hardware at larger qubit counts, the spectral-filtered Newton step $|\Delta z\rangle = -\mathcal{H}_{\mathrm{tan}}^{+\mu}|g_\perp\rangle$ must be synthesized coherently via QSVT polynomial approximations~\cite{low2017optimal} to $x/\max(|x|, \mu)^2$ or randomized Hamiltonian simulation such as qDRIFT~\cite{campbell2019random}, whose polynomial degree and ancilla overhead determine end-to-end gate depth.
+
+\subsection{Finite-Shot Variance and NISQ Decoherence}\label{subsec:shot_noise}
+Our simulations evaluate exact expectation values without shot noise or gate depolarization. While prior perturbation analysis~\cite{li2026learning} shows that NOM tolerates small bounded deviations when step size is controlled, estimating the Fubini--Study metric tensor $G_{ij}$ and commutator scores~\eqref{eq:comm_grad} from finite measurement shots introduces statistical variance that necessitates calibrated Tikhonov regularization $\lambda$ and zero-noise extrapolation on physical quantum processors.
+
+\subsection{Eliminating Residual Max-Cut Probe Overhead}\label{subsec:probe_overhead}
+As quantified in Table~\ref{tab:ablation}, even with plateau caching via $f_{\mathrm{cache}}$, invoking the saddle probe once on Max-Cut increased average runtime from $1.96\,\mathrm{s}$ (probe-free) to $11.99\,\mathrm{s}$. Adding an explicit Hilbert-space gradient norm stopping criterion ($\|g_\perp\| < 10^{-3}$) prior to triggering the probe would skip unnecessary finite-angle trials whenever the algorithm has already converged to the exact global optimum.
+
+% ==============================================================================
+\section{Conclusion}\label{sec:conclusion}
+% ==============================================================================
+We presented TR-QN-NOM, a Trust-Region Quantum-Newton Nested Optimization Model for barren-plateau-resilient parameterized quantum circuit learning. By replacing first-order Hilbert-space updates with a spectral-filtered, trust-region-constrained Riemannian Quantum Newton subroutine and substituting episodic reinforcement learning with a hybrid BFGS--QNG solver, a depth-aware single-shot odd-$Y$ commutator pool, basin hand-off, and cached saddle-escape probing, TR-QN-NOM eliminates the convergence-rate, circuit-depth, and parity-stagnation bottlenecks of baseline NOM. Across five benchmarks spanning combinatorial Max-Cut, quartic polynomial minimization, a spin Hamiltonian initialized at a symmetry-locked Hartree--Fock state, and global observables under strict depth constraints, TR-QN-NOM is the only evaluated method to reach the exact global optimum on every task, achieving up to $60.5\times$ speedup and $4.4\times$ shallower circuits than baseline NOM while escaping ADAPT-VQE parity traps. Future work will explore coherent QSVT/qDRIFT implementations of the filtered Newton operator and noisy hardware validation on molecular electronic-structure Hamiltonians.
+
+\backmatter
+
+\bmhead{Acknowledgements}
+The authors thank their respective institutions for computational resources and research support during the development of this study.
+
+\section*{Declarations}
+
+\begin{itemize}
+\item \textbf{Funding:} The authors did not receive support from any organization for the submitted work.
+\item \textbf{Competing interests:} The authors declare that they have no competing interests.
+\item \textbf{Ethics approval and consent to participate:} Not applicable.
+\item \textbf{Consent for publication:} Not applicable.
+\item \textbf{Data availability:} All benchmark problem definitions, parameters, and experimental datasets generated during this study are included within this published article.
+\item \textbf{Materials availability:} Not applicable.
+\item \textbf{Code availability:} The simulation scripts and implementation are available from the corresponding author upon reasonable request.
+\item \textbf{Author contribution:} Madhira Venkata Ramesh Reddy and Misbahul Islam contributed to the conception, theoretical formulation, numerical experiments, and manuscript preparation, and read and approved the final manuscript.
+\end{itemize}
+
+\bibliography{sn-bibliography}
+
+\end{document}
